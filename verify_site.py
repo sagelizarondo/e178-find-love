@@ -58,9 +58,33 @@ def person(row, p, iid):
     return {k: int(v) for k, v in a.items()} if ok else None
 
 
+def sk_prob(f, m):
+    """Score one pair with scikit-learn, building the 38 columns the way the notebook did."""
+    import json
+    kept = json.load(open(Path(SITE) / "model.json"))["careers_kept"]
+    people = {"f": f, "m": m}
+    row = {}
+    for name in em.FEATURES:
+        if name == "samerace":
+            row[name] = float(f["race"] == m["race"])
+        elif name.startswith("career_c_"):
+            p, code = name[9], int(float(name.split("_")[-1]))
+            c = people[p]["career_c"]
+            c = c if c in kept["woman" if p == "f" else "man"] else 15
+            row[name] = float(c == code)
+        else:
+            base, p = name.rsplit("_", 1)
+            row[name] = float(people[p][base])
+    return pipe.predict_proba(pd.DataFrame([row])[em.FEATURES])[0, 1]
+
+
+class Quiet(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+
 srv = http.server.ThreadingHTTPServer(("127.0.0.1", 8765),
-                                      functools.partial(http.server.SimpleHTTPRequestHandler, directory=SITE))
-srv.RequestHandlerClass.log_message = lambda *a: None
+                                      functools.partial(Quiet, directory=SITE))
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 URL = "http://127.0.0.1:8765/index.html"
 
@@ -101,6 +125,12 @@ with sync_playwright() as pw:
             if who == "m":
                 pg.screenshot(path=SHOTS / f"{name}-2-survey-step1.png")
             for step in range(4):
+                if step == 0 and who == "f":   # uneven importance ratings -> check the 0-10 to 100-point conversion
+                    for k, v in zip(LOOK, [8, 6, 6, 4, 2, 4]):
+                        pg.fill(f"#q_imp_{k}", str(v))
+                    pg.evaluate("window.scrollTo(0, 0)")
+                    pg.wait_for_timeout(200)
+                    pg.screenshot(path=SHOTS / f"{name}-2b-split.png")
                 if step == 3:
                     pg.click("#nextBtn")  # blocked: questions still unanswered
                     pg.wait_for_timeout(300)
@@ -123,7 +153,10 @@ with sync_playwright() as pw:
         pg.wait_for_timeout(1600)
         pg.screenshot(path=SHOTS / f"{name}-6-results.png", full_page=True)
         p = pg.evaluate("predict(buildFeatureVector(readPerson('f'), readPerson('m'))).p")
-        print(f"{name}: flow completed, page shows {pg.inner_text('#bigNum').strip()} (model p = {p:.3f})")
+        f_raw, m_raw = pg.evaluate("[readPerson('f'), readPerson('m')]")
+        split = [round(f_raw[k], 2) for k in LOOK]
+        print(f"{name}: flow completed, page shows {pg.inner_text('#bigNum').strip()} (page p = {p:.4f}, "
+              f"scikit-learn on the same answers = {sk_prob(f_raw, m_raw):.4f}); woman's 100-point split {split}")
     print("JS errors:", errs or "none")
     b.close()
 srv.shutdown()

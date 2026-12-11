@@ -1,15 +1,15 @@
 # "Are You Going to Find Love?" (E178 Team 9 compatibility site)
 
 A static site styled after our "Are You Going to Find Love?" deck. Two people (a woman and a man, as in the original study)
-take turns on the same phone:
+take turns on the same device:
 
 1. **Pick who goes first** (woman or man).
-2. **That person answers the Columbia sign-up survey** in four short steps: what they look for (100 points), how they rate themselves, their interests, and a bit about them.
+2. **That person answers the Columbia sign-up survey** in four short steps: what they look for (six traits rated 0–10), how they rate themselves, their interests, and a bit about them.
 3. **"Pass it to your partner"** screen. The first person's answers stay hidden, and Back never leads into them.
 4. **The partner answers the same survey.**
 5. **Results:** the model's match probability, a percentile against the 791 held-out test dates, the top 3 answers that pushed the score up and down (coefficient × standardized answer), and the disclaimer (F-beta 0.337 vs 0.310 baseline).
 
-Nothing leaves the browser. Fonts (Bricolage Grotesque and Ballet, OFL) and icons (Lucide, ISC) are self-hosted or inlined, so the page makes no requests to other sites. Screenshots of every screen are in `screenshots/`.
+Nothing leaves the browser. Fonts (Bricolage Grotesque and Ballet, OFL) are self-hosted and the few icons are drawn inline, so the page makes no requests to other sites. Screenshots of every screen are in `screenshots/`.
 
 ## Files
 
@@ -41,8 +41,11 @@ How the page turns answers into features, matching the notebook:
 - **Career:** any career chosen in fewer than 50 cleaned dates was merged into 15 ("Other"). Women keep codes
   1–7, 9, 10, 11, 15 and men keep 1, 2, 4, 5, 6, 7, 9, 10, 15. Anything else becomes 15. Lawyer (1) is the dropped
   reference category. The kept lists are stored in `model.json`.
-- **100-point questions** are used as-is (no rescaling). In the cleaned data they already sum to 100 in every wave.
-  The page won't compute until both people's six answers add up to 100.
+- **What you look for:** the study asked people to split 100 points across six traits (attr1_1 … shar1_1), and the
+  model was trained on those 100-point splits (no rescaling in the notebook). The page instead asks for a 0–10
+  importance rating per trait, which is easier to answer, and converts the ratings to the same split:
+  points = rating ÷ (sum of the six ratings) × 100. A live "Your split" bar shows the result. Waves 6–9 of the
+  original study also collected this question on a 1–10 scale. `verify_site.py` checks the conversion end to end.
 - **samerace** = 1 if both picked the same race. If either picks "Prefer not to say", the page uses the training mean,
   which adds nothing to the score. (The notebook had no missing values here. It dropped every date with any blank
   answer, so this fallback is the site's own choice.)
@@ -65,21 +68,10 @@ pip install pandas scikit-learn==1.5.2
 python3 export_model.py "Speed Dating Data.csv"      # writes docs/model.json
 ```
 
-## Deploy to GitHub Pages
+## Live site (GitHub Pages)
 
-This repository is **private** and Pages is **not** turned on yet. On GitHub Free/Pro/Team, a Pages site is always
-public on the internet, even when the repository is private. Only Enterprise Cloud can limit a Pages site to signed-in
-members. So turning Pages on is the step that makes the site public.
-
-When you're ready to go public:
-
-1. On GitHub, go to **Settings → Pages**.
-2. Under **Build and deployment**, choose **Deploy from a branch**, pick `main` and the `/docs` folder, and save.
-   On GitHub Free, Pages needs the repository to be public first (**Settings → General → Danger Zone → Change visibility**).
-   Pro/Team accounts can publish Pages from a private repository, but the site itself is still public.
-3. After a minute the site is live at `https://<your-username>.github.io/e178-find-love/`.
-
-To preview privately before then, clone the repository and run the local server above.
+The site is served by GitHub Pages from the `docs/` folder of the `main` branch (**Settings → Pages**).
+Any change pushed to `docs/` goes live a minute later.
 
 ## Where Phase 2 (opt-in data donation) goes
 
