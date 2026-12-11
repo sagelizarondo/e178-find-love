@@ -1,61 +1,129 @@
-import sys, json, threading, http.server, functools, numpy as np, pandas as pd
-sys.path.insert(0, '.')
-import export_model as em
+"""Check the site against scikit-learn on real test dates, then click through the whole flow.
+
+Usage (from the repository root):  python3 verify_site.py "Speed Dating Data.csv" [chrome-path]
+Needs: pandas, scikit-learn 1.5.x, playwright (pip install playwright; python -m playwright install chromium).
+Writes screenshots of every screen to screenshots/.
+"""
+import functools
+import http.server
+import sys
+import threading
+from pathlib import Path
+
+import pandas as pd
 from playwright.sync_api import sync_playwright
+from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import GroupShuffleSplit
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
-from sklearn.linear_model import LogisticRegression
 
+import export_model as em
+
+ROOT = Path(__file__).parent
+SITE = str(ROOT / "docs")
+SHOTS = ROOT / "screenshots"
 csv = sys.argv[1]
+chrome = sys.argv[2] if len(sys.argv) > 2 else None
+
 df = pd.read_csv(csv, encoding="ISO-8859-1")
 comb, _ = em.clean(df)
-race = df.groupby('iid')['race'].first()
-waves = comb['wave']; x = comb.drop(columns=['match','iid','pid','wave']); y = comb['match']
+race = df.groupby("iid")["race"].first()
+career = df.groupby("iid")["career_c"].first()
+waves = comb["wave"]
+x = comb.drop(columns=["match", "iid", "pid", "wave"])
+y = comb["match"]
 tr, te = next(GroupShuffleSplit(n_splits=1, test_size=0.2, random_state=7).split(x, y, groups=waves))
-pipe = Pipeline([('scaler', StandardScaler()), ('model', LogisticRegression(solver='liblinear', penalty='l2', C=0.01, class_weight='balanced', random_state=42))])
+pipe = Pipeline([("scaler", StandardScaler()),
+                 ("model", LogisticRegression(solver="liblinear", penalty="l2", C=em.C,
+                                              class_weight="balanced", random_state=em.SEED))])
 pipe.fit(x.iloc[tr][em.FEATURES], y.iloc[tr])
-# raw career codes per person (after grouping) from a dummy-free version
-raw_c = df.groupby('iid')['career_c'].first()
-test = comb.iloc[te]
 probs = pipe.predict_proba(x.iloc[te][em.FEATURES])[:, 1]
+test = comb.iloc[te]
 
-server = http.server.ThreadingHTTPServer(('127.0.0.1', 8765), functools.partial(http.server.SimpleHTTPRequestHandler, directory='docs'))
-threading.Thread(target=server.serve_forever, daemon=True).start()
-LOOK = ['attr1_1','sinc1_1','intel1_1','fun1_1','amb1_1','shar1_1']; SELF=['attr3_1','sinc3_1','intel3_1','fun3_1','amb3_1']
-INT = ['sports','tvsports','exercise','dining','museums','art','hiking','gaming','clubbing','reading','tv','theater','movies','concerts','music','shopping','yoga']
-diffs, checked, skipped = [], 0, 0
+LOOK = ["attr1_1", "sinc1_1", "intel1_1", "fun1_1", "amb1_1", "shar1_1"]
+SELF = ["attr3_1", "sinc3_1", "intel3_1", "fun3_1", "amb3_1"]
+INT = ["sports", "tvsports", "exercise", "dining", "museums", "art", "hiking", "gaming", "clubbing",
+       "reading", "tv", "theater", "movies", "concerts", "music", "shopping", "yoga"]
+
+
+def person(row, p, iid):
+    """One person's answers as the form would hold them, or None if the form couldn't represent them."""
+    a = {k: row[f"{k}_{p}"] for k in LOOK + SELF + INT + ["date", "go_out", "imprelig"]}
+    a["race"], a["career_c"] = race.get(iid), career.get(iid)
+    if pd.isna(a["race"]) or pd.isna(a["career_c"]):
+        return None
+    ok = (sum(a[k] for k in LOOK) == 100
+          and all(float(v).is_integer() for v in a.values())
+          and all(1 <= a[k] <= 10 for k in SELF + INT + ["imprelig"]))
+    return {k: int(v) for k, v in a.items()} if ok else None
+
+
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", 8765),
+                                      functools.partial(http.server.SimpleHTTPRequestHandler, directory=SITE))
+srv.RequestHandlerClass.log_message = lambda *a: None
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+URL = "http://127.0.0.1:8765/index.html"
+
 with sync_playwright() as pw:
-    b = pw.chromium.launch(executable_path='/usr/bin/google-chrome', args=['--no-sandbox','--no-proxy-server'])
-    page = b.new_page(); errs = []
-    page.on('pageerror', lambda e: errs.append(str(e))); page.on('console', lambda m: m.type == 'error' and errs.append(m.text))
-    page.goto('http://127.0.0.1:8765/index.html'); page.wait_for_function('MODEL !== null')
-    for j, (idx, row) in enumerate(test.iterrows()):
-        ans = {}
-        ok = True
-        for p, iid in (('f', row['iid']), ('m', row['pid'])):
-            for k in LOOK + SELF + INT + ['date','go_out','imprelig']:
-                ans[f'{k}_{p}'] = float(row[f'{k}_{p}'])
-            ans[f'race_{p}'] = race.get(iid); ans[f'career_c_{p}'] = raw_c.get(iid)
-            if any(pd.isna(ans[f'{k}_{p}']) for k in ['race','career_c']): ok = False
-            if sum(row[f'{k}_{p}'] for k in LOOK) != 100 or any(row[f'{k}_{p}'] != int(row[f'{k}_{p}']) for k in LOOK): ok = False
-            if any(not (1 <= row[f'{k}_{p}'] <= 10) or row[f'{k}_{p}'] != int(row[f'{k}_{p}']) for k in SELF + INT + ['imprelig']): ok = False
-        if ok and ((ans['race_f'] == ans['race_m']) != bool(row['samerace'])): ok = False
-        if not ok: skipped += 1; continue
-        # fill the real form controls, then run the page's own functions
-        page.evaluate("""a => { for (const [k, v] of Object.entries(a)) { const e = document.getElementById(k); e.value = String(v); e.dispatchEvent(new Event('input')); e.dispatchEvent(new Event('change')); } }""",
-                      {k: int(v) for k, v in ans.items()})
-        pjs = page.evaluate("predict(buildFeatureVector(readPerson('f'), readPerson('m'))).p")
-        diffs.append(abs(pjs - probs[j])); checked += 1
-    # full UI click-through on the last filled pair
-    page.click('button[type=submit]'); page.wait_for_selector('#results', state='visible')
-    print('UI shows:', page.inner_text('#probText'), '|', page.inner_text('#percentile'))
-    print('up:', page.inner_text('#upList').replace('\n', ' / ')); print('down:', page.inner_text('#downList').replace('\n', ' / '))
-    page.set_viewport_size({'width': 1200, 'height': 900}); page.screenshot(path='shot_results.png', full_page=False)
-    page.evaluate("window.scrollTo(0,0)"); page.screenshot(path='shot_top.png')
-    m = b.new_page(viewport={'width': 390, 'height': 844}); m.goto('http://127.0.0.1:8765/index.html'); m.wait_for_function('MODEL !== null')
-    m.screenshot(path='shot_phone.png'); m.click('button[type=submit]'); m.wait_for_timeout(600); m.screenshot(path='shot_phone_err.png')
-    print('JS errors:', errs)
+    launch = {"args": ["--no-proxy-server"]}
+    if chrome:
+        launch["executable_path"] = chrome
+    b = pw.chromium.launch(**launch)
+    errs = []
+    page = b.new_page()
+    page.on("pageerror", lambda e: errs.append(str(e)))
+    page.goto(URL)
+    page.wait_for_function("MODEL !== null")
+    diffs, skipped = [], 0
+    for j, (_, row) in enumerate(test.iterrows()):
+        f, m = person(row, "f", row["iid"]), person(row, "m", row["pid"])
+        if not f or not m or (f["race"] == m["race"]) != bool(row["samerace"]):
+            skipped += 1
+            continue
+        pjs = page.evaluate("([f, m]) => { state.answers = {f, m}; "
+                            "return predict(buildFeatureVector(readPerson('f'), readPerson('m'))).p }", [f, m])
+        diffs.append(abs(pjs - probs[j]))
+    print(f"Math: checked {len(diffs)} real test dates (skipped {skipped} with answers outside the form's ranges); "
+          f"max |browser - sklearn| = {max(diffs):.1e}")
+
+    # Click through the whole pass-the-phone flow on a phone-sized and a desktop-sized screen.
+    SHOTS.mkdir(exist_ok=True)
+    for name, vp in [("phone", {"width": 390, "height": 844}), ("desktop", {"width": 1280, "height": 860})]:
+        pg = b.new_page(viewport=vp)
+        pg.on("pageerror", lambda e: errs.append(str(e)))
+        pg.goto(URL)
+        pg.wait_for_function("MODEL !== null")
+        pg.wait_for_timeout(500)
+        pg.screenshot(path=SHOTS / f"{name}-1-welcome.png")
+        pg.click("[data-start=m]")
+        for who in ["m", "f"]:
+            pg.wait_for_timeout(400)
+            if who == "m":
+                pg.screenshot(path=SHOTS / f"{name}-2-survey-step1.png")
+            for step in range(4):
+                if step == 3:
+                    pg.click("#nextBtn")  # blocked: questions still unanswered
+                    pg.wait_for_timeout(300)
+                    if who == "m":
+                        pg.screenshot(path=SHOTS / f"{name}-3-missing.png")
+                    pg.check("input[name=date][value='3']", force=True)
+                    pg.check("input[name=go_out][value='2']", force=True)
+                    pg.check("input[name=race][value='4']", force=True)
+                    pg.select_option("#q_career", "5" if who == "m" else "7")
+                    if who == "m":
+                        pg.screenshot(path=SHOTS / f"{name}-4-about.png", full_page=True)
+                pg.click("#nextBtn")
+                pg.wait_for_timeout(150)
+            if who == "m":
+                pg.wait_for_selector("#screen-handoff.active")
+                pg.wait_for_timeout(500)
+                pg.screenshot(path=SHOTS / f"{name}-5-handoff.png")
+                pg.click("#handoffBtn")
+        pg.wait_for_selector("#screen-results.active")
+        pg.wait_for_timeout(1600)
+        pg.screenshot(path=SHOTS / f"{name}-6-results.png", full_page=True)
+        p = pg.evaluate("predict(buildFeatureVector(readPerson('f'), readPerson('m'))).p")
+        print(f"{name}: flow completed, page shows {pg.inner_text('#bigNum').strip()} (model p = {p:.3f})")
+    print("JS errors:", errs or "none")
     b.close()
-server.shutdown()
-print(f'checked {checked} real test dates (skipped {skipped} with out-of-range or missing answers); max |p_js - p_sklearn| = {max(diffs):.2e}')
+srv.shutdown()

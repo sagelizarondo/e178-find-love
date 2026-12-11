@@ -1,14 +1,15 @@
 # "Are You Going to Find Love?" (E178 Team 9 compatibility site)
 
-A one-page static site. Two people (a woman and a man, as in the original study) fill out the Columbia
-speed-dating sign-up survey. The page then runs Team 9's final logistic regression in the browser and shows:
+A static site styled after our "Are You Going to Find Love?" deck. Two people (a woman and a man, as in the original study)
+take turns on the same phone:
 
-- the model's match probability,
-- a percentile against the 791 held-out test dates ("higher than X% of real speed dates"),
-- the top 3 answers pushing the score up and down (coefficient × standardized answer, relative to an average training date),
-- the disclaimer: F-beta 0.337 vs 0.310 baseline on held-out data.
+1. **Pick who goes first** (woman or man).
+2. **That person answers the Columbia sign-up survey** in four short steps: what they look for (100 points), how they rate themselves, their interests, and a bit about them.
+3. **"Pass it to your partner"** screen. The first person's answers stay hidden, and Back never leads into them.
+4. **The partner answers the same survey.**
+5. **Results:** the model's match probability, a percentile against the 791 held-out test dates, the top 3 answers that pushed the score up and down (coefficient × standardized answer), and the disclaimer (F-beta 0.337 vs 0.310 baseline).
 
-Nothing leaves the browser. There is no server and there are no analytics or external fonts.
+Nothing leaves the browser. Fonts (Bricolage Grotesque and Ballet, OFL) and icons (Lucide, ISC) are self-hosted or inlined, so the page makes no requests to other sites. Screenshots of every screen are in `screenshots/`.
 
 ## Files
 
@@ -16,8 +17,9 @@ Nothing leaves the browser. There is no server and there are no analytics or ext
 |---|---|
 | `export_model.py` | Re-runs the notebook's cleaning and split, refits the final LR, prints CV/test F-beta, writes `docs/model.json` |
 | `docs/index.html` | The whole page (HTML + CSS + vanilla JS) |
+| `docs/fonts/` | Self-hosted fonts and their license note |
 | `docs/model.json` | Feature order, scaler `mean`/`scale`, `coef`, `intercept`, threshold, career grouping, sorted test-set probabilities |
-| `verify_site.py` | Optional check: fills the real form with 686 test dates in headless Chrome and compares the page's probabilities with scikit-learn |
+| `verify_site.py` | Optional check: runs the page's own code on 686 real test dates and compares with scikit-learn (max difference 1.5e-8), then clicks through the whole flow on phone and desktop sizes and saves screenshots |
 | `MISMATCHES.md` | Differences between the notebook and the report |
 
 ## The model (as fit in `code.ipynb`)
@@ -84,10 +86,10 @@ To preview privately before then, clone the repository and run the local server 
 **Don't turn this on until the instructor or GSI says yes.** Collecting public survey data for a report can count
 as human-subjects research (Berkeley CPHS).
 
-In `index.html`, `showResults()` is the place to add it:
+In `docs/index.html`, `showResults()` is the place to add it:
 
 1. Add an **unticked** checkbox under the results card: "Donate my answers anonymously to help Team 9 improve the model."
-2. Only if it is ticked, `POST` the output of `readPerson("f")`, `readPerson("m")` and the predicted `p` to your
+2. Only if it is ticked, `POST` `state.answers.f`, `state.answers.m` and the predicted `p` to your
    endpoint (a Google Apps Script web app writing to a Sheet, or a Supabase/Firebase table). Send no names, emails or
    free text. Make race optional, and don't log IPs (Apps Script doesn't give them to you, while Supabase/Firebase
    logging must be checked).
